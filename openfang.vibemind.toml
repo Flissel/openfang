@@ -643,11 +643,13 @@ args = ["C:/Users/User/Desktop/Vibemind_V1/scripts/mcp_mit_env.py", "--env", "SU
 [[mcp_servers]]
 name = "n8n"
 timeout_secs = 120
-env = ["N8N_API_URL", "N8N_API_KEY", "MCP_MODE", "LOG_LEVEL"]
+# 2026-11-29: Der Daemon traegt N8N_API_KEY/N8N_API_URL nicht in seiner Umgebung (er laedt
+# bewusst nicht die Root-.env). Ohne beide bietet n8n-mcp nur 7 Nachschlage-Werkzeuge an,
+# keines zum Anlegen. Der Starter holt genau diese zwei Namen aus der .env.
 [mcp_servers.transport]
 type = "stdio"
-command = "npx.cmd"
-args = ["-y", "n8n-mcp"]
+command = "C:/Users/User/Desktop/Vibemind_V1/.venv/Scripts/python.exe"
+args = ["C:/Users/User/Desktop/Vibemind_V1/scripts/mcp_mit_env.py", "--programm", "npx.cmd", "--env", "N8N_API_KEY", "--env", "N8N_API_URL", "--set", "MCP_MODE=stdio", "--set", "LOG_LEVEL=error", "--", "-y", "n8n-mcp@2.96.1"]
 
 # ═══════════════════════════════════════════════════════════════════
 # Phase 11.B — Multiverse Navigation (Smart 3-layer resolver)
