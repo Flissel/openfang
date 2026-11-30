@@ -369,6 +369,17 @@ struct ClaudeStreamEvent {
     usage: Option<ClaudeUsage>,
 }
 
+/// True when a parsed line carries none of the fields of a stream-json event:
+/// no `type`, no text, no result, no message, no usage. Such a line is not an
+/// event of the CLI but the answer text itself, which happens to be JSON.
+fn is_plain_json_answer(event: &ClaudeStreamEvent) -> bool {
+    event.r#type.is_empty()
+        && event.content.is_none()
+        && event.result.is_none()
+        && event.message.is_none()
+        && event.usage.is_none()
+}
+
 /// Owned system-prompt tempfile for one CLI invocation.
 ///
 /// The wrapper receives only this path. Its contents never enter argv or logs,
@@ -1070,6 +1081,17 @@ impl LlmDriver for ClaudeCodeDriver {
                                             text: content.clone(),
                                         })
                                         .await;
+                                } else if is_plain_json_answer(&event) {
+                                    // A wrapper may print the model's answer as plain text.
+                                    // When that answer is itself a one-line JSON object
+                                    // (an agent told to reply with JSON), it parses as an
+                                    // event with no known field and was dropped: the
+                                    // response looked empty and the loop retried.
+                                    if !full_text.is_empty() {
+                                        full_text.push('\n');
+                                    }
+                                    full_text.push_str(&line);
+                                    let _ = tx.send(StreamEvent::TextDelta { text: line }).await;
                                 }
                             }
                         }
@@ -1186,6 +1208,28 @@ fn home_dir() -> Option<std::path::PathBuf> {
     #[cfg(not(target_os = "windows"))]
     {
         std::env::var("HOME").ok().map(std::path::PathBuf::from)
+    }
+}
+
+#[cfg(test)]
+mod plain_json_answer_tests {
+    use super::{is_plain_json_answer, ClaudeStreamEvent};
+
+    fn parse(line: &str) -> ClaudeStreamEvent {
+        serde_json::from_str(line).expect("valid json")
+    }
+
+    #[test]
+    fn a_json_answer_without_event_fields_is_text() {
+        assert!(is_plain_json_answer(&parse(r#"{"aktion":"fertig","ergebnis":"ok"}"#)));
+    }
+
+    #[test]
+    fn real_cli_events_are_not_text() {
+        assert!(!is_plain_json_answer(&parse(r#"{"type":"result","result":"ok"}"#)));
+        assert!(!is_plain_json_answer(&parse(r#"{"type":"system","subtype":"init"}"#)));
+        assert!(!is_plain_json_answer(&parse(r#"{"result":"ok"}"#)));
+        assert!(!is_plain_json_answer(&parse(r#"{"usage":{"input_tokens":3}}"#)));
     }
 }
 

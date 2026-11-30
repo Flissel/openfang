@@ -502,6 +502,7 @@ pub async fn run_agent_loop(
     let ctx_window = context_window_tokens.unwrap_or(DEFAULT_CONTEXT_WINDOW);
     let context_budget = ContextBudget::new(ctx_window);
     let mut any_tools_executed = false;
+    let mut empty_retry_used = false;
 
     for iteration in 0..max_iterations {
         debug!(iteration, "Agent loop iteration");
@@ -635,7 +636,8 @@ pub async fn run_agent_loop(
                 {
                     let is_silent_failure =
                         response.usage.input_tokens == 0 && response.usage.output_tokens == 0;
-                    if iteration == 0 || is_silent_failure {
+                    if should_retry_empty_response(iteration, is_silent_failure, empty_retry_used) {
+                        empty_retry_used = true;
                         warn!(
                             agent = %manifest.name,
                             iteration,
@@ -1721,6 +1723,7 @@ pub async fn run_agent_loop_streaming(
     let ctx_window = context_window_tokens.unwrap_or(DEFAULT_CONTEXT_WINDOW);
     let context_budget = ContextBudget::new(ctx_window);
     let mut any_tools_executed = false;
+    let mut empty_retry_used = false;
 
     for iteration in 0..max_iterations {
         debug!(iteration, "Streaming agent loop iteration");
@@ -1876,7 +1879,8 @@ pub async fn run_agent_loop_streaming(
                 {
                     let is_silent_failure =
                         response.usage.input_tokens == 0 && response.usage.output_tokens == 0;
-                    if iteration == 0 || is_silent_failure {
+                    if should_retry_empty_response(iteration, is_silent_failure, empty_retry_used) {
+                        empty_retry_used = true;
                         warn!(
                             agent = %manifest.name,
                             iteration,
@@ -3224,6 +3228,43 @@ pub fn deduplicate_tool_calls(response: &crate::llm_driver::CompletionResponse) 
         }
     }
     deduplicated
+}
+
+/// Whether an empty LLM response is retried.
+///
+/// "One-shot" means once per invocation. Before this guard a silently failed
+/// request (0 input and 0 output tokens) was retried on EVERY iteration, up to
+/// `max_iterations` (default 50). With a subscription CLI behind the driver each
+/// retry is a full model run: 18 messages turned into 149 runs in 11 minutes
+/// (2026-11-30) and used up an agent's daily budget.
+fn should_retry_empty_response(iteration: u32, is_silent_failure: bool, retry_used: bool) -> bool {
+    !retry_used && (iteration == 0 || is_silent_failure)
+}
+
+#[cfg(test)]
+mod empty_retry_tests {
+    use super::should_retry_empty_response;
+
+    #[test]
+    fn first_empty_response_is_retried_once() {
+        assert!(should_retry_empty_response(0, false, false));
+        assert!(should_retry_empty_response(0, true, false));
+        assert!(!should_retry_empty_response(1, false, true));
+    }
+
+    #[test]
+    fn silent_failure_is_not_retried_again_after_the_one_retry() {
+        // iteration 1..: the retry is used up, a second silent failure ends the loop.
+        for iteration in 1..50 {
+            assert!(!should_retry_empty_response(iteration, true, true));
+        }
+    }
+
+    #[test]
+    fn silent_failure_after_tool_iterations_still_gets_its_one_retry() {
+        assert!(should_retry_empty_response(3, true, false));
+        assert!(!should_retry_empty_response(3, false, false));
+    }
 }
 
 #[cfg(test)]
