@@ -762,6 +762,86 @@ mod tests {
         assert_eq!(results.len(), 1);
     }
 
+    /// What "clear all history" removes for an agent, and what it leaves.
+    ///
+    /// `OpenFangKernel::clear_agent_history` (DELETE /api/agents/{id}/history) is exactly
+    /// `delete_agent_sessions` + `delete_canonical_session` plus a fresh session. A caller that
+    /// shows an agent content which must not travel into the next task (the desktop loop of
+    /// VibeMind: text read from the screen) clears before the task. This pins what that covers:
+    /// session messages and the compaction summary go, the entries the agent loop wrote into
+    /// `memories` ("User asked: … I responded: …") stay. All texts are invented.
+    #[tokio::test]
+    async fn test_clearing_history_removes_sessions_and_summary_but_not_memories() {
+        use openfang_types::message::Message;
+
+        let substrate = MemorySubstrate::open_in_memory(0.1).unwrap();
+        let agent_id = AgentId::new();
+        let other_agent = AgentId::new();
+
+        // a regular session with a turn
+        let mut session = substrate.create_session(agent_id).unwrap();
+        session.messages.push(Message::user("erfundene Frage"));
+        session.messages.push(Message::assistant("erfundene Antwort"));
+        substrate.save_session(&session).unwrap();
+        // the canonical session with a compaction summary left behind
+        substrate
+            .append_canonical(
+                agent_id,
+                &[Message::user("alte Frage"), Message::assistant("alte Antwort")],
+                None,
+            )
+            .unwrap();
+        substrate
+            .store_llm_summary(
+                agent_id,
+                "erfundene Zusammenfassung",
+                vec![Message::user("behaltene Frage")],
+            )
+            .unwrap();
+        // what the agent loop remembers after every turn
+        substrate
+            .remember(
+                agent_id,
+                "User asked: erfundene Frage
+I responded: erfundene Antwort",
+                MemorySource::Conversation,
+                "episodic",
+                HashMap::new(),
+            )
+            .await
+            .unwrap();
+        // another agent must not be touched
+        let other_session = substrate.create_session(other_agent).unwrap();
+        substrate
+            .append_canonical(other_agent, &[Message::user("fremde Frage")], None)
+            .unwrap();
+
+        let (summary, kept) = substrate.canonical_context(agent_id, None).unwrap();
+        assert_eq!(summary.as_deref(), Some("erfundene Zusammenfassung"));
+        assert!(!kept.is_empty());
+
+        // the two deletes of clear_agent_history
+        substrate.delete_agent_sessions(agent_id).unwrap();
+        substrate.delete_canonical_session(agent_id).unwrap();
+
+        // gone: the session and the canonical session with its summary
+        assert!(substrate.get_session(session.id).unwrap().is_none());
+        let (summary, kept) = substrate.canonical_context(agent_id, None).unwrap();
+        assert!(summary.is_none(), "the compaction summary must be gone");
+        assert!(kept.is_empty(), "no canonical message may be left");
+        // untouched: the other agent
+        assert!(substrate.get_session(other_session.id).unwrap().is_some());
+        let (_, other_kept) = substrate.canonical_context(other_agent, None).unwrap();
+        assert_eq!(other_kept.len(), 1);
+        // NOT gone: the remembered interaction, still found by text recall
+        let remembered = substrate.recall("erfundene", 10, None).await.unwrap();
+        assert_eq!(
+            remembered.len(),
+            1,
+            "clearing history does not delete entries in `memories`"
+        );
+    }
+
     #[tokio::test]
     async fn test_task_post_and_list() {
         let substrate = MemorySubstrate::open_in_memory(0.1).unwrap();
