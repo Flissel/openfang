@@ -1492,7 +1492,11 @@ impl OpenFangKernel {
                                             || disk_manifest.autonomous != entry.manifest.autonomous
                                             || disk_manifest.resources != entry.manifest.resources
                                             || disk_manifest.exec_policy
-                                                != entry.manifest.exec_policy;
+                                                != entry.manifest.exec_policy
+                                            // Without this line a changed `auto_memory` in
+                                            // agent.toml would be ignored for an existing agent.
+                                            || disk_manifest.auto_memory
+                                                != entry.manifest.auto_memory;
                                         if changed {
                                             info!(
                                                 agent = %name,
@@ -9739,6 +9743,7 @@ admission = "{admission}"
             tool_blocklist: vec![],
             cache_context: false,
             max_history_messages: None,
+            auto_memory: true,
         };
         manifest.capabilities.tools = vec!["file_read".to_string(), "web_fetch".to_string()];
         manifest.capabilities.agent_spawn = true;
@@ -9784,6 +9789,7 @@ admission = "{admission}"
             tool_blocklist: vec![],
             cache_context: false,
             max_history_messages: None,
+            auto_memory: true,
         };
         let mut disk = entry.clone();
         disk.description = "new".to_string();
@@ -9836,6 +9842,7 @@ admission = "{admission}"
             tool_blocklist: vec![],
             cache_context: false,
             max_history_messages: None,
+            auto_memory: true,
         };
         let mut disk = entry.clone();
         disk.workspace = Some(std::path::PathBuf::from("/new"));
@@ -9894,6 +9901,7 @@ admission = "{admission}"
             tool_blocklist: vec![],
             cache_context: false,
             max_history_messages: None,
+            auto_memory: true,
         };
 
         // Current kernel config now says mode = Full.
@@ -10009,6 +10017,7 @@ admission = "{admission}"
             tool_blocklist: vec![],
             cache_context: false,
             max_history_messages: None,
+            auto_memory: true,
         }
     }
 

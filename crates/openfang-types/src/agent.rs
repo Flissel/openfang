@@ -519,6 +519,16 @@ pub struct AgentManifest {
     /// `agent_send` results stay focused. See issue #871.
     #[serde(default)]
     pub max_history_messages: Option<usize>,
+    /// Automatic memory of the agent loop. Default `true`: before every answer the loop
+    /// recalls up to five of the agent's own entries from the memory store into the prompt,
+    /// and after every answer it stores the turn there ("User asked: … I responded: …").
+    /// Set to `false` for an agent that is called as a pure thinker with a complete
+    /// question each time and must not carry content from one call into a later one
+    /// (e.g. a caller that shows it text read from a screen): then the loop neither
+    /// recalls nor remembers. The session itself is still saved; clear it with
+    /// `DELETE /api/agents/{id}/history`. Memory tools of the agent are not affected.
+    #[serde(default = "default_true")]
+    pub auto_memory: bool,
 }
 
 /// Runtime default for `AgentManifest::max_history_messages` when the agent
@@ -573,6 +583,7 @@ impl Default for AgentManifest {
             tool_blocklist: Vec::new(),
             cache_context: false,
             max_history_messages: None,
+            auto_memory: true,
         }
     }
 }
@@ -703,6 +714,22 @@ pub struct AgentEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_auto_memory_defaults_to_true_in_toml() {
+        // an agent.toml written before the field existed keeps today's behaviour
+        let old: AgentManifest = toml::from_str("name = \"thinker\"").unwrap();
+        assert!(old.auto_memory);
+        let off: AgentManifest = toml::from_str("name = \"thinker\"
+auto_memory = false").unwrap();
+        assert!(!off.auto_memory);
+        let on: AgentManifest = toml::from_str("name = \"thinker\"
+auto_memory = true").unwrap();
+        assert!(on.auto_memory);
+        // and it survives a round trip
+        let again: AgentManifest = toml::from_str(&toml::to_string(&off).unwrap()).unwrap();
+        assert!(!again.auto_memory);
+    }
     use crate::config::{KernelConfig, McpTransportEntry};
 
     #[test]
@@ -835,6 +862,7 @@ mod tests {
             tool_blocklist: Vec::new(),
             cache_context: false,
             max_history_messages: None,
+            auto_memory: true,
         };
         let json = serde_json::to_string(&manifest).unwrap();
         let deserialized: AgentManifest = serde_json::from_str(&json).unwrap();

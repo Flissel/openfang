@@ -186,6 +186,7 @@ impl SetupWizard {
             tool_blocklist: vec![],
             cache_context: false,
             max_history_messages: None,
+            auto_memory: true,
         };
 
         let skills_to_install: Vec<String> = intent

@@ -323,7 +323,10 @@ pub async fn run_agent_loop(
         .unwrap_or_default();
 
     // Recall relevant memories — prefer vector similarity search when embedding driver is available
-    let memories = if let Some(emb) = embedding_driver {
+    let memories = if !manifest.auto_memory {
+        // The agent opted out of automatic memory: nothing from earlier calls enters the prompt.
+        Vec::new()
+    } else if let Some(emb) = embedding_driver {
         match emb.embed_one(user_message).await {
             Ok(query_vec) => {
                 debug!("Using vector recall (dims={})", query_vec.len());
@@ -731,7 +734,9 @@ pub async fn run_agent_loop(
                     "User asked: {}\nI responded: {}",
                     user_message, final_response
                 );
-                if let Some(emb) = embedding_driver {
+                if !manifest.auto_memory {
+                    // The agent opted out of automatic memory: this turn is not stored.
+                } else if let Some(emb) = embedding_driver {
                     match emb.embed_one(&interaction_text).await {
                         Ok(vec) => {
                             let _ = memory
@@ -1553,7 +1558,10 @@ pub async fn run_agent_loop_streaming(
         .unwrap_or_default();
 
     // Recall relevant memories — prefer vector similarity search when embedding driver is available
-    let memories = if let Some(emb) = embedding_driver {
+    let memories = if !manifest.auto_memory {
+        // The agent opted out of automatic memory: nothing from earlier calls enters the prompt.
+        Vec::new()
+    } else if let Some(emb) = embedding_driver {
         match emb.embed_one(user_message).await {
             Ok(query_vec) => {
                 debug!("Using vector recall (streaming, dims={})", query_vec.len());
@@ -1949,7 +1957,9 @@ pub async fn run_agent_loop_streaming(
                     "User asked: {}\nI responded: {}",
                     user_message, final_response
                 );
-                if let Some(emb) = embedding_driver {
+                if !manifest.auto_memory {
+                    // The agent opted out of automatic memory: this turn is not stored.
+                } else if let Some(emb) = embedding_driver {
                     match emb.embed_one(&interaction_text).await {
                         Ok(vec) => {
                             let _ = memory
@@ -3589,6 +3599,7 @@ mod tests {
     fn test_effective_max_history_uses_manifest_override() {
         let mut manifest = openfang_types::agent::AgentManifest {
             max_history_messages: Some(40),
+            auto_memory: true,
             ..Default::default()
         };
         assert_eq!(manifest.effective_max_history_messages(), 40);
@@ -3604,6 +3615,7 @@ mod tests {
     fn test_effective_max_history_falls_back_to_default() {
         let mut manifest = openfang_types::agent::AgentManifest {
             max_history_messages: None,
+            auto_memory: true,
             ..Default::default()
         };
         assert_eq!(
@@ -4083,6 +4095,190 @@ mod tests {
             "Expected fallback message in streaming, got: {:?}",
             result.response
         );
+    }
+
+    // --- auto_memory: recall before and remember after a turn can be switched off per agent ---
+
+    /// Driver that records the system prompt of every request and answers normally.
+    struct PromptRecordingDriver {
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    #[async_trait]
+    impl LlmDriver for PromptRecordingDriver {
+        async fn complete(
+            &self,
+            request: CompletionRequest,
+        ) -> Result<CompletionResponse, LlmError> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push(request.system.unwrap_or_default());
+            Ok(CompletionResponse {
+                content: vec![ContentBlock::Text {
+                    text: "Antwort des Agenten".to_string(),
+                    provider_metadata: None,
+                }],
+                stop_reason: StopReason::EndTurn,
+                tool_calls: vec![],
+                usage: TokenUsage {
+                    input_tokens: 10,
+                    output_tokens: 4,
+                },
+            })
+        }
+    }
+
+    /// One turn against a memory store that already holds one entry of this agent which the
+    /// question matches. Returns (system prompt the model saw, matching entries afterwards).
+    async fn turn_with_stored_memory(auto_memory: bool, streaming: bool) -> (String, usize) {
+        let memory = openfang_memory::MemorySubstrate::open_in_memory(0.01).unwrap();
+        let agent_id = openfang_types::agent::AgentId::new();
+        memory
+            .remember(
+                agent_id,
+                "Erfundene Notiz: Blaubeere liegt im dritten Regal",
+                MemorySource::Conversation,
+                "episodic",
+                HashMap::new(),
+            )
+            .await
+            .unwrap();
+        let mut session = openfang_memory::session::Session {
+            id: openfang_types::agent::SessionId::new(),
+            agent_id,
+            messages: Vec::new(),
+            context_window_tokens: 0,
+            label: None,
+        };
+        let mut manifest = test_manifest();
+        manifest.auto_memory = auto_memory;
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let driver: Arc<dyn LlmDriver> = Arc::new(PromptRecordingDriver { seen: seen.clone() });
+
+        if streaming {
+            let (tx, _rx) = mpsc::channel(64);
+            run_agent_loop_streaming(
+                &manifest,
+                "Blaubeere",
+                &mut session,
+                &memory,
+                driver,
+                &[],
+                None,
+                tx,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None, // on_phase
+                None, // media_engine
+                None, // tts_engine
+                None, // docker_config
+                None, // hooks
+                None, // context_window_tokens
+                None, // process_manager
+                None, // user_content_blocks
+            )
+            .await
+            .expect("streaming loop should complete");
+        } else {
+            run_agent_loop(
+                &manifest,
+                "Blaubeere",
+                &mut session,
+                &memory,
+                driver,
+                &[],
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None, // on_phase
+                None, // media_engine
+                None, // tts_engine
+                None, // docker_config
+                None, // hooks
+                None, // context_window_tokens
+                None, // process_manager
+                None, // user_content_blocks
+            )
+            .await
+            .expect("loop should complete");
+        }
+
+        // the session is saved either way
+        assert_eq!(session.messages.len(), 2, "question and answer stay in the session");
+        let prompt = seen.lock().unwrap().first().cloned().unwrap_or_default();
+        let stored = memory
+            .recall(
+                "Blaubeere",
+                20,
+                Some(MemoryFilter {
+                    agent_id: Some(agent_id),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap()
+            .len();
+        (prompt, stored)
+    }
+
+    #[tokio::test]
+    async fn test_auto_memory_on_recalls_and_remembers() {
+        let (prompt, stored) = turn_with_stored_memory(true, false).await;
+        assert!(
+            prompt.contains("Erfundene Notiz"),
+            "default behaviour: the stored entry is recalled into the prompt"
+        );
+        assert_eq!(stored, 2, "default behaviour: the turn is stored as a new entry");
+    }
+
+    #[tokio::test]
+    async fn test_auto_memory_off_neither_recalls_nor_remembers() {
+        let (prompt, stored) = turn_with_stored_memory(false, false).await;
+        assert!(
+            !prompt.contains("Erfundene Notiz"),
+            "nothing from the memory store may enter the prompt"
+        );
+        assert!(prompt.contains("You are a test agent."));
+        assert_eq!(stored, 1, "the turn must not be stored");
+    }
+
+    #[tokio::test]
+    async fn test_auto_memory_on_recalls_and_remembers_streaming() {
+        let (prompt, stored) = turn_with_stored_memory(true, true).await;
+        assert!(prompt.contains("Erfundene Notiz"));
+        assert_eq!(stored, 2);
+    }
+
+    #[tokio::test]
+    async fn test_auto_memory_off_neither_recalls_nor_remembers_streaming() {
+        let (prompt, stored) = turn_with_stored_memory(false, true).await;
+        assert!(!prompt.contains("Erfundene Notiz"));
+        assert!(prompt.contains("You are a test agent."));
+        assert_eq!(stored, 1);
+    }
+
+    #[test]
+    fn test_auto_memory_defaults_to_true_for_manifests_without_the_field() {
+        // a manifest written before the field existed
+        let mut json = serde_json::to_value(AgentManifest::default()).unwrap();
+        json.as_object_mut().unwrap().remove("auto_memory");
+        let old: AgentManifest = serde_json::from_value(json.clone()).unwrap();
+        assert!(old.auto_memory, "missing field means behaviour as before");
+        assert!(AgentManifest::default().auto_memory);
+        json.as_object_mut()
+            .unwrap()
+            .insert("auto_memory".to_string(), serde_json::json!(false));
+        let off: AgentManifest = serde_json::from_value(json).unwrap();
+        assert!(!off.auto_memory);
     }
 
     /// Mock driver that returns empty text on first call (EndTurn), then normal text on second.
