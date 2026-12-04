@@ -219,6 +219,8 @@ pub struct OpenFangKernel {
     pub cron_scheduler: crate::cron::CronScheduler,
     /// Execution approval manager.
     pub approval_manager: crate::approval::ApprovalManager,
+    /// Human-only approval gate (`[human_approval]`, fixed at boot).
+    pub human_approval: crate::human_approval::HumanApprovalGate,
     /// Agent bindings for multi-account routing (Mutex for runtime add/remove).
     pub bindings: std::sync::Mutex<Vec<openfang_types::config::AgentBinding>>,
     /// Broadcast configuration.
@@ -723,6 +725,18 @@ impl OpenFangKernel {
         config
             .validate_runtime_profile()
             .map_err(KernelError::BootFailed)?;
+        config
+            .human_approval
+            .validate(config.runtime_admission.auto_approve_plans)
+            .map_err(KernelError::BootFailed)?;
+        if config.human_approval.required {
+            info!(
+                keys = config.human_approval.trusted_keys.len(),
+                plan_cost_threshold_microusd = config.human_approval.plan_cost_threshold_microusd,
+                file_write_outside_workspace = config.human_approval.file_write_outside_workspace,
+                "Human-only approval is on: approving needs a signed human decision"
+            );
+        }
         let warnings = config.validate();
         for w in &warnings {
             warn!("Config: {}", w);
@@ -1318,8 +1332,11 @@ impl OpenFangKernel {
         let initial_broadcast = config.broadcast.clone();
         let auto_reply_engine = crate::auto_reply::AutoReplyEngine::new(config.auto_reply.clone());
 
+        let human_approval =
+            crate::human_approval::HumanApprovalGate::new(config.human_approval.clone());
         let kernel = Self {
             config,
+            human_approval,
             registry: AgentRegistry::new(),
             capabilities: CapabilityManager::new(),
             event_bus: EventBus::new(),
@@ -1747,6 +1764,14 @@ impl OpenFangKernel {
                 ) {
                     warn!(agent = %entry.name, "{warning}");
                 }
+            }
+        }
+
+        // Human-only approval: name the agents that do not ask (hands and
+        // exec_policy "full"), so the operator sees them at every start.
+        if kernel.config.human_approval.required {
+            for (name, reason) in kernel.agents_bypassing_human_approval() {
+                warn!(agent = %name, reason, "Agent runs tools without asking a human");
             }
         }
 
@@ -4274,6 +4299,60 @@ impl OpenFangKernel {
 
     /// Reload configuration: read the config file, diff against current, and
     /// apply hot-reloadable actions. Returns the reload plan for API response.
+    /// Agents whose tool calls skip the approval queue: hand agents
+    /// (auto-approved) and agents with `exec_policy.mode = "full"`.
+    pub fn agents_bypassing_human_approval(&self) -> Vec<(String, &'static str)> {
+        let mut out = Vec::new();
+        for entry in self.registry.list() {
+            if entry.tags.iter().any(|t| t.starts_with("hand:")) {
+                out.push((entry.name.clone(), "hand"));
+            } else if entry.manifest.exec_policy.as_ref().is_some_and(|p| {
+                p.mode == openfang_types::config::ExecSecurityMode::Full
+            }) {
+                out.push((entry.name.clone(), "exec_policy_full"));
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// Apply a signed human decision (`[human_approval]`) and record it in the
+    /// audit log, refusals included.
+    pub fn decide_human(
+        &self,
+        signed: &openfang_types::human_approval::SignedHumanDecision,
+    ) -> Result<crate::human_approval::Decided, crate::human_approval::DecideError> {
+        let result = self.human_approval.apply(
+            signed,
+            &self.approval_manager,
+            &self.runtime_admission,
+            chrono::Utc::now(),
+        );
+        let (detail, outcome) = match &result {
+            Ok(d) => (
+                format!(
+                    "human_approval weg={:?} ref={} ergebnis={} by={}",
+                    d.path,
+                    d.approval_ref,
+                    if d.approved { "zustimmen" } else { "ablehnen" },
+                    d.decided_by
+                ),
+                "ok".to_string(),
+            ),
+            Err(e) => (
+                format!("human_approval schluessel={}", signed.schluessel_id),
+                format!("refused: {}", e.code()),
+            ),
+        };
+        self.audit_log.record(
+            "human_approval",
+            openfang_runtime::audit::AuditAction::AuthAttempt,
+            detail,
+            outcome,
+        );
+        result
+    }
+
     pub fn reload_config(&self) -> Result<crate::config_reload::ReloadPlan, String> {
         use crate::config_reload::{
             build_reload_plan, should_apply_hot, validate_config_for_reload,
@@ -4293,6 +4372,9 @@ impl OpenFangKernel {
         }
 
         new_config.validate_runtime_profile()?;
+        new_config
+            .human_approval
+            .validate(new_config.runtime_admission.auto_approve_plans)?;
 
         // Build the reload plan
         let plan = build_reload_plan(&self.config, &new_config);
@@ -8765,6 +8847,12 @@ impl KernelHandle for OpenFangKernel {
     fn requires_approval(&self, tool_name: &str) -> bool {
         self.approval_manager.requires_approval(tool_name)
             || self.integration_requires_approval(tool_name)
+    }
+
+    fn requires_approval_without_workspace(&self, tool_name: &str) -> bool {
+        self.human_approval
+            .config()
+            .file_write_needs_approval_without_workspace(tool_name)
     }
 
     fn is_integration_tool(&self, tool_name: &str) -> bool {

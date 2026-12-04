@@ -582,6 +582,11 @@ async fn build_router_inner(
             "/api/approvals",
             axum::routing::get(routes::list_approvals).post(routes::create_approval),
         )
+        // Signed human decision (`[human_approval]`): tool and plan approvals.
+        .route(
+            "/api/approvals/decide",
+            axum::routing::post(routes::decide_human_approval),
+        )
         .route(
             "/api/approvals/{id}/approve",
             axum::routing::post(routes::approve_request),

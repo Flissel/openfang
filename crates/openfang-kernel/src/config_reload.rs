@@ -191,6 +191,13 @@ pub fn build_reload_plan(old: &KernelConfig, new: &KernelConfig) -> ReloadPlan {
             .push("vault config changed".to_string());
     }
 
+    // Human-only approval (trusted keys, thresholds) is fixed at boot.
+    if field_changed(&old.human_approval, &new.human_approval) {
+        plan.restart_required = true;
+        plan.restart_reasons
+            .push("human_approval config changed".to_string());
+    }
+
     // ----- Hot-reloadable fields -----
 
     if field_changed(&old.channels, &new.channels) {
@@ -210,7 +217,15 @@ pub fn build_reload_plan(old: &KernelConfig, new: &KernelConfig) -> ReloadPlan {
     }
 
     if field_changed(&old.approval, &new.approval) {
-        plan.hot_actions.push(HotAction::UpdateApprovalPolicy);
+        if old.human_approval.required {
+            // While only humans may approve, a running file edit must not be
+            // able to loosen which tools ask.
+            plan.restart_required = true;
+            plan.restart_reasons
+                .push("approval policy changed while human_approval is required".to_string());
+        } else {
+            plan.hot_actions.push(HotAction::UpdateApprovalPolicy);
+        }
     }
 
     if old.max_cron_jobs != new.max_cron_jobs {
@@ -346,6 +361,45 @@ mod tests {
         assert!(!plan.restart_required);
         assert!(plan.hot_actions.is_empty());
         assert!(plan.noop_changes.is_empty());
+    }
+
+    #[test]
+    fn test_human_approval_change_requires_restart() {
+        let a = default_cfg();
+        let mut b = default_cfg();
+        b.human_approval.plan_cost_threshold_microusd = 5;
+        let plan = build_reload_plan(&a, &b);
+        assert!(plan.restart_required);
+        assert!(plan
+            .restart_reasons
+            .iter()
+            .any(|r| r.contains("human_approval")));
+    }
+
+    #[test]
+    fn test_approval_policy_is_not_hot_while_human_approval_required() {
+        let mut a = default_cfg();
+        a.human_approval.required = true;
+        let mut b = a.clone();
+        b.approval.require_approval.clear();
+        let plan = build_reload_plan(&a, &b);
+        assert!(plan.restart_required);
+        assert!(!plan
+            .hot_actions
+            .iter()
+            .any(|h| matches!(h, HotAction::UpdateApprovalPolicy)));
+    }
+
+    #[test]
+    fn test_approval_policy_stays_hot_without_human_approval() {
+        let a = default_cfg();
+        let mut b = default_cfg();
+        b.approval.require_approval.clear();
+        let plan = build_reload_plan(&a, &b);
+        assert!(plan
+            .hot_actions
+            .iter()
+            .any(|h| matches!(h, HotAction::UpdateApprovalPolicy)));
     }
 
     #[test]

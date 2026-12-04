@@ -7157,10 +7157,19 @@ pub async fn runtime_admit_plan_approval(
         return runtime_route_error(StatusCode::BAD_REQUEST, "invalid_runtime_authority_request")
             .into_response();
     }
-    match state.kernel.runtime_admission.request_plan_approval(
-        request,
-        state.kernel.config.runtime_admission.auto_approve_plans,
-    ) {
+    // With human-only approval, plans at or below the cost threshold are
+    // admitted directly; everything above waits for a signed human decision.
+    let human = state.kernel.human_approval.config();
+    let auto_approve = if human.required {
+        !human.plan_needs_human(request.max_plan_cost_microusd)
+    } else {
+        state.kernel.config.runtime_admission.auto_approve_plans
+    };
+    match state
+        .kernel
+        .runtime_admission
+        .request_plan_approval(request, auto_approve)
+    {
         Ok(outcome) => (
             StatusCode::OK,
             Json(serde_json::to_value(outcome).unwrap_or_default()),
@@ -7189,6 +7198,9 @@ pub async fn runtime_resolve_plan_approval(
             .into_response();
     }
     let approved = matches!(request.decision, RuntimeApprovalDecision::Approved);
+    if approved && state.kernel.human_approval.approve_requires_signature() {
+        return human_approval_needed().into_response();
+    }
     match state
         .kernel
         .runtime_admission
@@ -11957,6 +11969,9 @@ pub async fn approve_request(
             );
         }
     };
+    if state.kernel.human_approval.approve_requires_signature() {
+        return human_approval_needed();
+    }
 
     match state.kernel.approval_manager.resolve(
         uuid,
@@ -11970,6 +11985,47 @@ pub async fn approve_request(
             ),
         ),
         Err(e) => (StatusCode::NOT_FOUND, Json(serde_json::json!({"error": e}))),
+    }
+}
+
+/// Answer for an approve attempt that lacks a signed human decision.
+fn human_approval_needed() -> (StatusCode, Json<serde_json::Value>) {
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({
+            "error": "menschen_freigabe_noetig",
+            "hint": "Approving needs a signed human decision (POST /api/approvals/decide). Rejecting stays open."
+        })),
+    )
+}
+
+/// POST /api/approvals/decide — Apply a signed human decision.
+///
+/// Covers both tool approvals and runtime plan approvals. The signature is
+/// checked against `[human_approval] trusted_keys`; the API key alone can
+/// never approve while `[human_approval] required` is set.
+pub async fn decide_human_approval(
+    State(state): State<Arc<AppState>>,
+    Json(signed): Json<openfang_types::human_approval::SignedHumanDecision>,
+) -> impl IntoResponse {
+    use openfang_kernel::human_approval::DecideError;
+    match state.kernel.decide_human(&signed) {
+        Ok(d) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "status": "resolved",
+                "ref": d.approval_ref,
+                "approved": d.approved,
+            })),
+        ),
+        Err(e) => {
+            let status = match e {
+                DecideError::Refused(_) => StatusCode::FORBIDDEN,
+                DecideError::Conflict(_) => StatusCode::CONFLICT,
+                DecideError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+            };
+            (status, Json(serde_json::json!({"error": e.code()})))
+        }
     }
 }
 

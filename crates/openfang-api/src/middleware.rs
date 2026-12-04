@@ -226,8 +226,8 @@ pub async fn auth(
         || (path.starts_with("/api/budget/agents/") && is_get)
         || (path == "/api/network/status" && is_get)
         || (path == "/api/a2a/agents" && is_get)
-        || (path == "/api/approvals" && is_get)
-        || (path.starts_with("/api/approvals/") && is_get)
+        // Approvals are NOT public: action summaries can carry command lines
+        // and paths, and the list is what a human decides on.
         || (path == "/api/channels" && is_get)
         || (path == "/api/hands" && is_get)
         || (path == "/api/hands/active" && is_get)

@@ -1,0 +1,14 @@
+{
+  "hinweis": "Testvektor mit oeffentlich bekanntem Testschluessel. Nie im Betrieb verwenden.",
+  "seed_hex": "2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a",
+  "public_key_hex": "197f6b23e16c8532c6abc838facd5ea789be0c76b2920334039bfa8b3d368d61",
+  "schluessel_id": "test-1",
+  "entscheidung": "{\"ausgestellt\":\"2026-12-04T12:00:00Z\",\"bindung\":{\"agent_id\":\"0f7c1d2e-0000-4000-8000-000000000001\",\"summary_sha256\":\"c94ec57bc5d4cdfcb7eb268528216619d3e879f3b1e894f5036a90b96d27652b\",\"tool_name\":\"shell_exec\"},\"entscheider\":\"u-test\",\"ergebnis\":\"zustimmen\",\"gueltig_bis\":\"2026-12-04T12:10:00Z\",\"nonce\":\"6e6f6e63652d746573742d30303031\",\"ref\":\"5b0e2c1a-0000-4000-8000-0000000000aa\",\"sales_kennung\":\"fg-abcdefghij\",\"v\":1,\"weg\":\"werkzeug\"}",
+  "signatur_hex": "99d9db3148f6b193f9f79d086397bf237e7ce11cb907fd4b8d1e7d7a746754bf4500fb5f66f492b05b31205e7021436f421e49012d3985775fc57eeec7f07e00",
+  "pruefzeit": "2026-12-04T12:05:00Z",
+  "anfrage": {
+    "agent_id": "0f7c1d2e-0000-4000-8000-000000000001",
+    "tool_name": "shell_exec",
+    "action_summary": "shell_exec: {\"command\":\"dir\"}"
+  }
+}

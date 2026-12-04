@@ -12,6 +12,7 @@ pub mod comms;
 pub mod config;
 pub mod cost_authority;
 pub mod error;
+pub mod human_approval;
 pub mod event;
 pub mod manifest_signing;
 pub mod media;

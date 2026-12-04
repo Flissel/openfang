@@ -647,6 +647,11 @@ impl ChannelBridgeHandle for KernelBridgeAdapter {
     }
 
     async fn resolve_approval_text(&self, id_prefix: &str, approve: bool) -> String {
+        if approve && self.kernel.human_approval.approve_requires_signature() {
+            return "Approving needs a signed human decision from the approval inbox. \
+                    /reject still works here."
+                .to_string();
+        }
         let pending = self.kernel.approval_manager.list_pending();
         let matched: Vec<_> = pending
             .iter()

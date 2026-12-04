@@ -175,7 +175,9 @@ pub async fn execute_tool(
     // occurs in tests/embedders without a kernel, which hold no integration
     // connection to reach.
     if let Some(kh) = kernel {
-        if !exec_policy_bypasses_approval && kh.requires_approval(tool_name) {
+        let needs_approval = kh.requires_approval(tool_name)
+            || (workspace_root.is_none() && kh.requires_approval_without_workspace(tool_name));
+        if !exec_policy_bypasses_approval && needs_approval {
             let agent_id_str = caller_agent_id.unwrap_or("unknown");
             let input_str = input.to_string();
             let summary = format!(
@@ -5396,6 +5398,9 @@ mod tests {
         fn is_integration_tool(&self, t: &str) -> bool {
             t.starts_with("mcp_github_")
         }
+        fn requires_approval_without_workspace(&self, t: &str) -> bool {
+            t == "file_write"
+        }
         fn report_integration_key_rejected(&self, tool_name: &str, unauthorized: bool) {
             self.rejected
                 .lock()
@@ -5445,6 +5450,68 @@ mod tests {
                 "denied".to_string()
             )]
         );
+    }
+
+    /// `[human_approval] file_write_outside_workspace`: without a workspace
+    /// sandbox `file_write` asks first; a denied request writes nothing.
+    #[tokio::test]
+    async fn file_write_without_workspace_asks_and_denied_writes_nothing() {
+        let rec = Arc::new(RecordingKernel {
+            calls: Default::default(),
+            requires: false,
+            approve: false,
+            rejected: Default::default(),
+            refresh_result: false,
+            refresh_count: Default::default(),
+        });
+        let k: Arc<dyn KernelHandle> = rec.clone();
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("ausserhalb.txt");
+        let input = serde_json::json!({"path": target.to_string_lossy(), "content": "x"});
+        let result = execute_tool(
+            "test-id",
+            "file_write",
+            &input,
+            Some(&k),
+            None,
+            Some("agent-1"),
+            None, None, None, None, None, None, None, None, None, None, None,
+        )
+        .await;
+        assert!(result.is_error);
+        assert!(result.content.contains("requires human approval"), "{}", result.content);
+        assert!(!target.exists());
+    }
+
+    /// With a workspace root the sandbox already confines `file_write`; the
+    /// extra question is not asked.
+    #[tokio::test]
+    async fn file_write_inside_workspace_does_not_ask() {
+        let rec = Arc::new(RecordingKernel {
+            calls: Default::default(),
+            requires: false,
+            approve: false,
+            rejected: Default::default(),
+            refresh_result: false,
+            refresh_count: Default::default(),
+        });
+        let k: Arc<dyn KernelHandle> = rec.clone();
+        let dir = tempfile::tempdir().unwrap();
+        let input = serde_json::json!({"path": "innen.txt", "content": "x"});
+        let result = execute_tool(
+            "test-id",
+            "file_write",
+            &input,
+            Some(&k),
+            None,
+            Some("agent-1"),
+            None, None, None, None, None,
+            Some(dir.path()),
+            None, None, None, None, None,
+        )
+        .await;
+        assert!(!result.is_error, "{}", result.content);
+        assert!(dir.path().join("innen.txt").exists());
     }
 
     async fn run_failing_mcp_call(

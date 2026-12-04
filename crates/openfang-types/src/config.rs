@@ -1306,6 +1306,10 @@ pub struct KernelConfig {
     /// Runtime-admission dispatch bounds. Disabled by default.
     #[serde(default)]
     pub runtime_admission: RuntimeAdmissionConfig,
+    /// Human approval: approving needs a decision signed by a trusted
+    /// human-facing system. Off by default. Read once at boot.
+    #[serde(default)]
+    pub human_approval: crate::human_approval::HumanApprovalConfig,
     /// Runtime execution profile.
     #[serde(default)]
     pub runtime: RuntimeConfig,
@@ -1703,6 +1707,7 @@ impl Default for KernelConfig {
             workflows_dir: None,
             heartbeat: HeartbeatSettings::default(),
             runtime_admission: RuntimeAdmissionConfig::default(),
+            human_approval: crate::human_approval::HumanApprovalConfig::default(),
             runtime: RuntimeConfig::default(),
             skills: HashMap::new(),
         }

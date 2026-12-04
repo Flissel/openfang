@@ -184,6 +184,14 @@ pub trait KernelHandle: Send + Sync {
         false
     }
 
+    /// Does this tool ask for approval because the agent has no workspace
+    /// sandbox (`[human_approval] file_write_outside_workspace`)? With a
+    /// workspace root, paths outside it are refused anyway. Default: false.
+    fn requires_approval_without_workspace(&self, tool_name: &str) -> bool {
+        let _ = tool_name;
+        false
+    }
+
     /// Is this tool provided by an installed integration (vendor MCP server)?
     /// Ambiguous ownership counts as integration (fail closed). Default: false.
     fn is_integration_tool(&self, tool_name: &str) -> bool {
